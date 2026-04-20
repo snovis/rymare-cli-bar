@@ -14,6 +14,67 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+const { execSync } = require('child_process');
+
+// Walk up from startDir to find .git (dir or file for worktrees/submodules).
+function findGitDir(startDir) {
+  let dir = path.resolve(startDir);
+  while (true) {
+    const gitPath = path.join(dir, '.git');
+    try {
+      const stat = fs.statSync(gitPath);
+      if (stat.isDirectory()) return gitPath;
+      const contents = fs.readFileSync(gitPath, 'utf8').trim();
+      const m = contents.match(/^gitdir:\s*(.+)$/);
+      if (m) return path.isAbsolute(m[1]) ? m[1] : path.resolve(dir, m[1]);
+      return null;
+    } catch (e) {}
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function readBranch(gitDir) {
+  try {
+    const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    const m = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+    if (m) return { name: m[1], detached: false };
+    return { name: head.slice(0, 7), detached: true };
+  } catch (e) {
+    return null;
+  }
+}
+
+// Cache dirty status for 2s to keep statusline renders cheap.
+// Claude Code re-renders frequently; uncached `git status` on a big repo
+// can take 100ms+ and make the UI feel laggy.
+function getDirty(workDir) {
+  const key = crypto.createHash('md5').update(workDir).digest('hex').slice(0, 12);
+  const cachePath = path.join(os.tmpdir(), `rymare-git-${key}.json`);
+  const now = Date.now();
+  const TTL_MS = 2000;
+
+  try {
+    const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (now - cache.timestamp < TTL_MS) return cache.dirty;
+  } catch (e) {}
+
+  try {
+    const out = execSync('git status --porcelain', {
+      cwd: workDir,
+      timeout: 500,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const dirty = out.trim().length > 0;
+    try { fs.writeFileSync(cachePath, JSON.stringify({ dirty, timestamp: now })); } catch (e) {}
+    return dirty;
+  } catch (e) {
+    return null;
+  }
+}
 
 let input = '';
 const stdinTimeout = setTimeout(() => process.exit(0), 3000);
@@ -75,11 +136,29 @@ process.stdin.on('end', () => {
       } catch (e) {}
     }
 
+    let git = '';
+    const gitDir = findGitDir(dir);
+    if (gitDir) {
+      const branch = readBranch(gitDir);
+      if (branch) {
+        if (branch.detached) {
+          git = ` \x1b[2m(@${branch.name})\x1b[0m`;
+        } else {
+          const dirty = getDirty(dir);
+          if (dirty === true) {
+            git = ` \x1b[33m(${branch.name}●)\x1b[0m`;
+          } else {
+            git = ` \x1b[32m(${branch.name})\x1b[0m`;
+          }
+        }
+      }
+    }
+
     const dirname = path.basename(dir);
     if (task) {
-      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[1m${task}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${ctx}`);
+      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[1m${task}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
     } else {
-      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${ctx}`);
+      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
     }
   } catch (e) {
     // Silent fail - don't break statusline on parse errors
