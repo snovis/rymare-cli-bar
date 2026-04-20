@@ -155,10 +155,12 @@ process.stdin.on('end', () => {
     }
 
     const dirname = path.basename(dir);
+    const host = (os.hostname() || '').split('.')[0];
+    const hostPrefix = host ? `\x1b[1;95m${host}\x1b[0m │ ` : '';
     if (task) {
-      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[1m${task}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
+      process.stdout.write(`${hostPrefix}\x1b[2m${model}\x1b[0m │ \x1b[1m${task}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
     } else {
-      process.stdout.write(`\x1b[2m${model}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
+      process.stdout.write(`${hostPrefix}\x1b[2m${model}\x1b[0m │ \x1b[2m${dirname}\x1b[0m${git}${ctx}`);
     }
   } catch (e) {
     // Silent fail - don't break statusline on parse errors
